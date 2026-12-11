@@ -47,6 +47,28 @@ func (m *Image) Set(x, y int, c [4]float32) {
 func FromImage(src image.Image) *Image {
 	b := src.Bounds()
 	m := NewImage(b.Dx(), b.Dy())
+	// Non-premultiplied sources are read directly so colour survives where
+	// alpha is 0 (important for packed maps with height in alpha).
+	switch s := src.(type) {
+	case *image.NRGBA:
+		for y := 0; y < m.H; y++ {
+			for x := 0; x < m.W; x++ {
+				c := s.NRGBAAt(b.Min.X+x, b.Min.Y+y)
+				i := (y*m.W + x) * 4
+				m.Pix[i], m.Pix[i+1], m.Pix[i+2], m.Pix[i+3] = float32(c.R)/255, float32(c.G)/255, float32(c.B)/255, float32(c.A)/255
+			}
+		}
+		return m
+	case *image.NRGBA64:
+		for y := 0; y < m.H; y++ {
+			for x := 0; x < m.W; x++ {
+				c := s.NRGBA64At(b.Min.X+x, b.Min.Y+y)
+				i := (y*m.W + x) * 4
+				m.Pix[i], m.Pix[i+1], m.Pix[i+2], m.Pix[i+3] = float32(c.R)/65535, float32(c.G)/65535, float32(c.B)/65535, float32(c.A)/65535
+			}
+		}
+		return m
+	}
 	for y := 0; y < m.H; y++ {
 		for x := 0; x < m.W; x++ {
 			r, g, bl, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
@@ -66,14 +88,19 @@ func FromImage(src image.Image) *Image {
 	return m
 }
 
-// Load reads an image file (png, jpeg, gif, bmp, tiff, webp).
+// Load reads an image file (png, jpeg, tga, gif, bmp, tiff, webp).
 func Load(path string) (*Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	img, _, err := image.Decode(f)
+	var img image.Image
+	if strings.EqualFold(filepath.Ext(path), ".tga") {
+		img, err = DecodeTGA(f)
+	} else {
+		img, _, err = image.Decode(f)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

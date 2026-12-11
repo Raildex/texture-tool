@@ -26,30 +26,34 @@ func gaussKernel(radius float64) []float32 {
 	return k
 }
 
-// MaskCPU builds the soft transition mask (before height blending).
-func MaskCPU(p *Prepared, radius float64, wrap bool) []float32 {
-	w, h := p.W, p.H
-	m := make([]float32, w*h)
+// SegmentMask returns the hard per-pixel segment weights.
+func SegmentMask(p *Prepared) []float32 {
+	m := make([]float32, p.W*p.H)
 	for i, l := range p.Labels.L {
 		m[i] = p.SegValues[l]
 	}
+	return m
+}
+
+// MaskCPU builds the soft transition mask (before height blending).
+func MaskCPU(p *Prepared, radius float64, wrap bool) []float32 {
+	return blurCPU(SegmentMask(p), p.W, p.H, radius, wrap)
+}
+
+// blurCPU is a separable gaussian blur matching the GPU blur pass.
+func blurCPU(src []float32, w, h int, radius float64, wrap bool) []float32 {
 	k := gaussKernel(radius)
 	r := len(k) / 2
+	m := append([]float32(nil), src...)
 	if r == 0 {
 		return m
 	}
 	tmp := make([]float32, w*h)
-	at := func(v, n int) int {
-		if wrap {
-			return ((v % n) + n) % n
-		}
-		return min(max(v, 0), n-1)
-	}
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			var s float32
 			for i := -r; i <= r; i++ {
-				s += k[i+r] * m[y*w+at(x+i, w)]
+				s += k[i+r] * m[y*w+wrapOrClamp(x+i, w, wrap)]
 			}
 			tmp[y*w+x] = s
 		}
@@ -58,12 +62,32 @@ func MaskCPU(p *Prepared, radius float64, wrap bool) []float32 {
 		for x := 0; x < w; x++ {
 			var s float32
 			for i := -r; i <= r; i++ {
-				s += k[i+r] * tmp[at(y+i, h)*w+x]
+				s += k[i+r] * tmp[wrapOrClamp(y+i, h, wrap)*w+x]
 			}
 			m[y*w+x] = s
 		}
 	}
 	return m
+}
+
+func wrapOrClamp(v, n int, wrap bool) int {
+	if wrap {
+		return ((v % n) + n) % n
+	}
+	return min(max(v, 0), n-1)
+}
+
+// ShadowCPU returns the blurred, offset shadow caster mask (B coverage).
+func ShadowCPU(p *Prepared, wrap bool) []float32 {
+	if p.Shadow.Strength <= 0 {
+		return nil
+	}
+	return blurCPU(SegmentMask(p), p.W, p.H, p.Shadow.Radius, wrap)
+}
+
+// shadowOffset rounds the shadow offset to whole pixels, as the GPU does.
+func shadowOffset(s Shadow) (int, int) {
+	return int(math.Round(s.OffsetX)), int(math.Round(s.OffsetY))
 }
 
 // heightWeight applies height based blending to the mask value m.
@@ -83,6 +107,9 @@ func heightWeight(m, hA, hB, depth float32) float32 {
 func RenderCPU(p *Prepared, j *Job) *Result {
 	w, h := p.W, p.H
 	mask := MaskCPU(p, p.Radius, j.Tileable)
+	shadow := ShadowCPU(p, j.Tileable)
+	ox, oy := shadowOffset(p.Shadow)
+	strength := float32(p.Shadow.Strength)
 	var a, b [pbr.NumMaps]*pbr.Image
 	for _, m := range pbr.Maps {
 		a[m] = p.A.Resolved(m, w, h, j.Tileable)
@@ -102,8 +129,13 @@ func RenderCPU(p *Prepared, j *Job) *Result {
 		}
 		pa, pb := a[pbr.Albedo].Pix[o:o+4], b[pbr.Albedo].Pix[o:o+4]
 		set(res.Maps[pbr.Albedo], lerp(pa[0], pb[0]), lerp(pa[1], pb[1]), lerp(pa[2], pb[2]), lerp(pa[3], pb[3]))
-		for _, m := range []pbr.Map{pbr.Roughness, pbr.Metallic, pbr.Height} {
+		for _, m := range []pbr.Map{pbr.Roughness, pbr.Metallic, pbr.Height, pbr.AO} {
 			v := lerp(a[m].Pix[o], b[m].Pix[o])
+			if m == pbr.AO && shadow != nil {
+				x, y := i%w, i/w
+				s := shadow[wrapOrClamp(y-oy, h, j.Tileable)*w+wrapOrClamp(x-ox, w, j.Tileable)]
+				v *= 1 - strength*s*(1-t)
+			}
 			set(res.Maps[m], v, v, v, 1)
 		}
 		na, nb := a[pbr.Normal].Pix[o:o+3], b[pbr.Normal].Pix[o:o+3]

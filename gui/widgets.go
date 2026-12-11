@@ -162,7 +162,7 @@ func pathField(v *string, placeholder string, folder bool, win fyne.Window, onCh
 				r.Close()
 			}
 		}, win)
-		d.SetFilter(storage.NewExtensionFileFilter([]string{".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"}))
+		d.SetFilter(storage.NewExtensionFileFilter([]string{".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".bmp", ".webp", ".gif"}))
 		d.Show()
 	})
 	clear := widget.NewButtonWithIcon("", theme.ContentClearIcon(), func() { e.SetText("") })

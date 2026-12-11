@@ -30,7 +30,7 @@ Run "texture-tool blend -h" for all flags. A JSON job (as written by
 
 Example:
   texture-tool blend -a stones/ -b moss/ -method brick -map height \
-      -corners tl,br -coverage 0.45 -radius 6 -out result/
+      -corners tl,br -coverage 0.45 -radius 6 -shadow 0.6 -out result/
 `
 
 // Blend runs the "blend" command.
@@ -105,12 +105,17 @@ func Detect(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: texture-tool detect DIR")
 	}
-	found, err := pbr.DetectDir(args[0])
+	spec := pbr.NewSetSpec()
+	spec.Dir = args[0]
+	found, ormh, err := spec.Resolve()
 	if err != nil {
 		return err
 	}
 	for _, m := range pbr.Maps {
 		v := found[m]
+		if v == "" && ormh != "" && (m == pbr.AO || m == pbr.Roughness || m == pbr.Metallic || m == pbr.Height) {
+			v = ormh + " (packed)"
+		}
 		if v == "" {
 			v = "(missing: default value is used)"
 		}
@@ -173,12 +178,14 @@ func parse(name string, args []string) (blend.Job, *flag.FlagSet, options, error
 		for _, m := range pbr.Maps {
 			fs.StringVar(s.spec.Path(m), s.key+"-"+m.String(), *s.spec.Path(m), fmt.Sprintf("%s map of set %s (overrides the directory)", m, up))
 		}
+		fs.StringVar(&s.spec.ORMH, s.key+"-ormh", s.spec.ORMH, "packed map of set "+up+": R=AO, G=roughness, B=metallic, A=height (separate maps win)")
 		d := &s.spec.Defaults
 		fs.Var((*vec3)(&d.Albedo), s.key+"-default-albedo", "albedo r,g,b used when set "+up+" has no albedo map")
 		fs.Var((*float32Value)(&d.Roughness), s.key+"-default-roughness", "roughness used when missing")
 		fs.Var((*vec3)(&d.Normal), s.key+"-default-normal", "encoded normal r,g,b used when missing")
 		fs.Var((*float32Value)(&d.Metallic), s.key+"-default-metallic", "metallic used when missing")
 		fs.Var((*float32Value)(&d.Height), s.key+"-default-height", "height used when missing")
+		fs.Var((*float32Value)(&d.AO), s.key+"-default-ao", "ambient occlusion used when missing")
 	}
 
 	sg := &j.Segmentation
@@ -212,6 +219,10 @@ func parse(name string, args []string) (blend.Job, *flag.FlagSet, options, error
 	fs.BoolVar(&t.Invert, "invert", t.Invert, "swap the roles of A and B in the transition")
 
 	fs.Float64Var(&j.Radius, "radius", j.Radius, "softening radius of segment borders in pixels")
+	fs.Float64Var(&j.Shadow.Strength, "shadow", j.Shadow.Strength, "shadow of set B onto set A, added to the AO map (0 = off, 1 = full)")
+	fs.Float64Var(&j.Shadow.Radius, "shadow-radius", j.Shadow.Radius, "shadow softness/reach in pixels")
+	fs.Float64Var(&j.Shadow.OffsetX, "shadow-x", j.Shadow.OffsetX, "shadow offset in pixels (+ = right)")
+	fs.Float64Var(&j.Shadow.OffsetY, "shadow-y", j.Shadow.OffsetY, "shadow offset in pixels (+ = down)")
 	fs.Float64Var(&j.HeightBlend, "height-blend", j.HeightBlend, "height based blend depth (0 = off, e.g. 0.2)")
 	fs.Float64Var(&j.Scale, "scale", j.Scale, "scale the output size and radius (e.g. 0.25 for a quick preview)")
 	fs.Var(&sizeValue{&j.Width, &j.Height}, "size", "output size WxH (default: largest input)")
@@ -221,6 +232,7 @@ func parse(name string, args []string) (blend.Job, *flag.FlagSet, options, error
 	fs.StringVar(&j.Output.Prefix, "prefix", j.Output.Prefix, "output file name prefix")
 	fs.StringVar(&j.Output.Format, "format", j.Output.Format, "output format: png or jpg")
 	fs.BoolVar(&j.Output.SaveMask, "mask", j.Output.SaveMask, "also write the transition mask")
+	fs.BoolVar(&j.Output.SaveORMH, "ormh", j.Output.SaveORMH, "also write a packed ORMH map (R=AO, G=roughness, B=metallic, A=height)")
 	fs.BoolVar(&j.Output.SaveLabels, "labels", j.Output.SaveLabels, "also write the colourised segmentation")
 
 	fs.SetOutput(io.Discard)

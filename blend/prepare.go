@@ -15,6 +15,7 @@ import (
 type Prepared struct {
 	W, H      int
 	Radius    float64 // blur radius in output pixels (job radius × scale)
+	Shadow    Shadow  // shadow with radius and offset in output pixels
 	A, B      *pbr.Set
 	Labels    *segment.Labels
 	SegValues []float32
@@ -130,9 +131,17 @@ func Prepare(j *Job) (*Prepared, error) {
 	return &Prepared{
 		W: w, H: h, A: a, B: b,
 		Radius:    j.Radius * scaleOr1(j.Scale),
+		Shadow:    scaledShadow(j.Shadow, scaleOr1(j.Scale)),
 		Labels:    labels,
 		SegValues: SegmentValues(labels, j.Transition, j.Tileable),
 	}, nil
+}
+
+func scaledShadow(s Shadow, k float64) Shadow {
+	s.Radius *= k
+	s.OffsetX *= k
+	s.OffsetY *= k
+	return s
 }
 
 func scaleOr1(s float64) float64 {
@@ -238,7 +247,7 @@ func Save(r *Result, p *Prepared, o Output) (map[string]string, error) {
 	for _, m := range pbr.Maps {
 		so := pbr.SaveOptions{}
 		switch m {
-		case pbr.Roughness, pbr.Metallic:
+		case pbr.Roughness, pbr.Metallic, pbr.AO:
 			so.Gray = true
 		case pbr.Height:
 			so.Gray, so.Bits16 = true, true
@@ -248,6 +257,15 @@ func Save(r *Result, p *Prepared, o Output) (map[string]string, error) {
 		if err := write(m.String(), r.Maps[m], so); err != nil {
 			return out, err
 		}
+	}
+	if o.SaveORMH {
+		packed := pbr.PackORMH(r.Maps[pbr.AO], r.Maps[pbr.Roughness], r.Maps[pbr.Metallic], r.Maps[pbr.Height])
+		// always PNG: the height lives in the alpha channel
+		path := strings.TrimSuffix(name("ormh"), ext) + ".png"
+		if err := packed.Save(path, pbr.SaveOptions{Bits16: true}); err != nil {
+			return out, err
+		}
+		out["ormh"] = path
 	}
 	if o.SaveMask && r.Mask != nil {
 		if err := write("mask", r.Mask, pbr.SaveOptions{Gray: true}); err != nil {

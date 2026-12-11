@@ -37,7 +37,7 @@ type ui struct {
 	buttons  []*widget.Button
 }
 
-var previewNames = []string{"albedo", "normal", "roughness", "metallic", "height", "mask", "segments"}
+var previewNames = []string{"albedo", "normal", "roughness", "metallic", "height", "ao", "mask", "segments"}
 
 // Run opens the main window and blocks until it is closed.
 func Run() { run(blend.DefaultJob()) }
@@ -72,7 +72,7 @@ func run(job blend.Job) {
 		img.ScaleMode = canvas.ImageScaleFastest
 		u.previews[n] = img
 		bg := canvas.NewRectangle(theme.Color(theme.ColorNameInputBackground))
-		u.tabs.Append(container.NewTabItem(strings.ToUpper(n[:1])+n[1:], container.NewStack(bg, img)))
+		u.tabs.Append(container.NewTabItem(mapLabel(n), container.NewStack(bg, img)))
 	}
 
 	segBtn := widget.NewButtonWithIcon("Preview segmentation", theme.ViewRefreshIcon(), u.previewSegmentation)
@@ -109,8 +109,8 @@ func run(job blend.Job) {
 func (u *ui) buildForm() fyne.CanvasObject {
 	acc := widget.NewAccordion(
 		widget.NewAccordionItem("Texture sets", container.NewAppTabs(
-			container.NewTabItem("Set A (base)", u.setPanel(&u.job.A)),
-			container.NewTabItem("Set B (grows from the corners)", u.setPanel(&u.job.B)),
+			container.NewTabItem("Set A (bottom)", u.setPanel(&u.job.A)),
+			container.NewTabItem("Set B (top, grows from the corners)", u.setPanel(&u.job.B)),
 		)),
 		widget.NewAccordionItem("Segmentation", u.segmentationPanel()),
 		widget.NewAccordionItem("Transition", u.transitionPanel()),
@@ -128,17 +128,41 @@ func (u *ui) rebuildForm() {
 	u.form.Refresh()
 }
 
+func mapLabel(n string) string {
+	if n == "ao" {
+		return "AO"
+	}
+	return strings.ToUpper(n[:1]) + n[1:]
+}
+
 func (u *ui) setPanel(spec *pbr.SetSpec) fyne.CanvasObject {
 	entries := map[pbr.Map]*widget.Entry{}
+	var ormhEntry *widget.Entry
 	detect := func() {
 		found := [pbr.NumMaps]string{}
+		dirORMH := ""
 		if spec.Dir != "" {
-			found, _ = pbr.DetectDir(spec.Dir)
+			found, dirORMH, _ = pbr.DetectDirPacked(spec.Dir)
+		}
+		ormh := spec.ORMH
+		if ormh == "" {
+			ormh = dirORMH
+		}
+		if ormhEntry != nil {
+			if dirORMH != "" {
+				ormhEntry.SetPlaceHolder("detected: " + filepath.Base(dirORMH))
+			} else {
+				ormhEntry.SetPlaceHolder("optional: R=AO, G=roughness, B=metallic, A=height")
+			}
 		}
 		for m, e := range entries {
-			if found[m] != "" {
+			packed := m == pbr.AO || m == pbr.Roughness || m == pbr.Metallic || m == pbr.Height
+			switch {
+			case found[m] != "":
 				e.SetPlaceHolder("detected: " + filepath.Base(found[m]))
-			} else {
+			case packed && ormh != "":
+				e.SetPlaceHolder("from ORMH: " + filepath.Base(ormh))
+			default:
 				e.SetPlaceHolder("missing: default value is used")
 			}
 		}
@@ -148,8 +172,11 @@ func (u *ui) setPanel(spec *pbr.SetSpec) fyne.CanvasObject {
 	for _, m := range pbr.Maps {
 		obj, e := pathField(spec.Path(m), "", false, u.win, nil)
 		entries[m] = e
-		form.Append(strings.ToUpper(m.String()[:1])+m.String()[1:], obj)
+		form.Append(mapLabel(m.String()), obj)
 	}
+	ormhField, oe := pathField(&spec.ORMH, "", false, u.win, detect)
+	ormhEntry = oe
+	form.Append("ORMH (packed)", ormhField)
 	detect()
 
 	d := &spec.Defaults
@@ -159,6 +186,7 @@ func (u *ui) setPanel(spec *pbr.SetSpec) fyne.CanvasObject {
 		widget.NewFormItem("Normal", vec3Entry(&d.Normal, nil)),
 		widget.NewFormItem("Metallic", float32Slider(&d.Metallic, 0, 1, 0.01)),
 		widget.NewFormItem("Height", float32Slider(&d.Height, 0, 1, 0.01)),
+		widget.NewFormItem("AO", float32Slider(&d.AO, 0, 1, 0.01)),
 	)
 	return container.NewVBox(form, widget.NewLabelWithStyle("Defaults for missing maps", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), defaults)
 }
@@ -270,13 +298,19 @@ func (u *ui) transitionPanel() fyne.CanvasObject {
 		widget.NewFormItem("Seed", container.NewBorder(nil, nil, nil, reseed, seed)),
 		widget.NewFormItem("Radius (px)", floatSlider(&u.job.Radius, 0, 64, 0.5)),
 		widget.NewFormItem("Height blend", floatSlider(&u.job.HeightBlend, 0, 1, 0.01)),
+		widget.NewFormItem("Shadow", floatSlider(&u.job.Shadow.Strength, 0, 1, 0.01)),
+		widget.NewFormItem("Shadow radius", floatSlider(&u.job.Shadow.Radius, 0, 64, 0.5)),
+		widget.NewFormItem("Shadow offset", container.NewGridWithColumns(2,
+			floatSlider(&u.job.Shadow.OffsetX, -32, 32, 1), floatSlider(&u.job.Shadow.OffsetY, -32, 32, 1))),
 		widget.NewFormItem("", widget.NewCheck("Invert (A grows from the corners)", func(b bool) { t.Invert = b })),
 		widget.NewFormItem("", widget.NewCheck("Tileable (wrap borders)", func(b bool) { u.job.Tileable = b })),
 	)
 	form.Items[1].HintText = "reach of set B as a fraction of the diagonal"
 	form.Items[5].HintText = "0 = off; higher surfaces win inside the transition"
-	form.Items[6].Widget.(*widget.Check).SetChecked(t.Invert)
-	form.Items[7].Widget.(*widget.Check).SetChecked(u.job.Tileable)
+	form.Items[6].HintText = "set B casts a shadow onto set A, written into the AO map (0 = off)"
+	form.Items[8].HintText = "x (+ right), y (+ down) in pixels"
+	form.Items[9].Widget.(*widget.Check).SetChecked(t.Invert)
+	form.Items[10].Widget.(*widget.Check).SetChecked(u.job.Tileable)
 	return form
 }
 
@@ -302,13 +336,15 @@ func (u *ui) outputPanel() fyne.CanvasObject {
 	mask.SetChecked(o.SaveMask)
 	labels := widget.NewCheck("Write segments", func(b bool) { o.SaveLabels = b })
 	labels.SetChecked(o.SaveLabels)
+	ormh := widget.NewCheck("Write packed ORMH", func(b bool) { o.SaveORMH = b })
+	ormh.SetChecked(o.SaveORMH)
 	return widget.NewForm(
 		widget.NewFormItem("Folder", dir),
 		widget.NewFormItem("Prefix", stringEntry(&o.Prefix, "file name prefix")),
 		widget.NewFormItem("Size", size),
 		widget.NewFormItem("Format", format),
 		widget.NewFormItem("Backend", backend),
-		widget.NewFormItem("", container.NewHBox(mask, labels)),
+		widget.NewFormItem("", container.NewHBox(mask, labels, ormh)),
 	)
 }
 

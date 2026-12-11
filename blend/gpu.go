@@ -68,8 +68,8 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 	copy(lut, p.SegValues)
 	lutTex := track(newTexture(lutW, int32(lutH), gl.R32F, gl.RED, gl.FLOAT, gl.Ptr(lut), false, false))
 
-	maskA := track(newTexture(w, h, gl.R32F, gl.RED, gl.FLOAT, nil, false, false))
-	maskB := track(newTexture(w, h, gl.R32F, gl.RED, gl.FLOAT, nil, false, false))
+	newMask := func() uint32 { return track(newTexture(w, h, gl.R32F, gl.RED, gl.FLOAT, nil, false, false)) }
+	segTex, tmpTex := newMask(), newMask()
 
 	fbo := uint32(0)
 	gl.GenFramebuffers(1, &fbo)
@@ -83,7 +83,7 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 			gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0+uint32(i), gl.TEXTURE_2D, t, 0)
 			bufs[i] = gl.COLOR_ATTACHMENT0 + uint32(i)
 		}
-		for i := len(tex); i < 6; i++ {
+		for i := len(tex); i < 8; i++ {
 			gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0+uint32(i), gl.TEXTURE_2D, 0, 0)
 		}
 		gl.DrawBuffers(int32(len(bufs)), &bufs[0])
@@ -99,7 +99,7 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 	}
 
 	// pass 1: segment weights
-	if err := target(maskA); err != nil {
+	if err := target(segTex); err != nil {
 		return nil, err
 	}
 	gl.UseProgram(progMask)
@@ -108,29 +108,52 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 	gl.Uniform1i(uniform(progMask, "uLutW"), lutW)
 	gl.DrawArrays(gl.TRIANGLES, 0, 3)
 
-	// pass 2+3: separable blur
-	if r := int32(math.Ceil(p.Radius)); r > 0 {
+	wrap := int32(0)
+	if j.Tileable {
+		wrap = 1
+	}
+	// separable gaussian blur src -> dst (via tmpTex); radius 0 returns src
+	blur := func(src uint32, radius float64) (uint32, error) {
+		r := int32(math.Ceil(radius))
+		if r <= 0 {
+			return src, nil
+		}
+		dst := newMask()
 		gl.UseProgram(progBlur)
 		gl.Uniform1i(uniform(progBlur, "uRadius"), r)
-		gl.Uniform1f(uniform(progBlur, "uSigma"), float32(math.Max(p.Radius/2, 0.3)))
-		wrap := int32(0)
-		if j.Tileable {
-			wrap = 1
-		}
+		gl.Uniform1f(uniform(progBlur, "uSigma"), float32(math.Max(radius/2, 0.3)))
 		gl.Uniform1i(uniform(progBlur, "uWrap"), wrap)
-		for _, d := range [][2]int32{{1, 0}, {0, 1}} {
-			if err := target(maskB); err != nil {
-				return nil, err
+		for i, step := range [][3]uint32{{src, tmpTex, 0}, {tmpTex, dst, 1}} {
+			if err := target(step[1]); err != nil {
+				return 0, err
 			}
-			bind(progBlur, 0, "uSrc", maskA)
-			gl.Uniform2i(uniform(progBlur, "uDir"), d[0], d[1])
+			bind(progBlur, 0, "uSrc", step[0])
+			if i == 0 {
+				gl.Uniform2i(uniform(progBlur, "uDir"), 1, 0)
+			} else {
+				gl.Uniform2i(uniform(progBlur, "uDir"), 0, 1)
+			}
 			gl.DrawArrays(gl.TRIANGLES, 0, 3)
-			maskA, maskB = maskB, maskA
+		}
+		return dst, nil
+	}
+
+	// pass 2+3: soft transition mask
+	maskTex, err := blur(segTex, p.Radius)
+	if err != nil {
+		return nil, err
+	}
+	// pass 4+5: shadow caster (coverage of the top set)
+	shadowTex := segTex
+	if p.Shadow.Strength > 0 {
+		if shadowTex, err = blur(segTex, p.Shadow.Radius); err != nil {
+			return nil, err
 		}
 	}
 
-	// pass 4: blend
-	outs := make([]uint32, 6)
+	// pass 6: blend
+	const numOut = int(pbr.NumMaps) + 1 // maps + mask
+	outs := make([]uint32, numOut)
 	for i := range outs {
 		outs[i] = track(newTexture(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, nil, false, false))
 	}
@@ -145,8 +168,9 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 		}
 	}
 	gl.UseProgram(progBlend)
-	bind(progBlend, 0, "uMask", maskA)
-	unit := 1
+	bind(progBlend, 0, "uMask", maskTex)
+	bind(progBlend, 1, "uShadow", shadowTex)
+	unit := 2
 	for si := range inputs {
 		for _, m := range pbr.Maps {
 			bind(progBlend, unit, fmt.Sprintf("u%c%d", 'A'+si, int(m)), inputs[si][m])
@@ -155,6 +179,10 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 	}
 	gl.Uniform2f(uniform(progBlend, "uSize"), float32(w), float32(h))
 	gl.Uniform1f(uniform(progBlend, "uDepth"), float32(j.HeightBlend))
+	ox, oy := shadowOffset(p.Shadow)
+	gl.Uniform1f(uniform(progBlend, "uShadowStrength"), float32(p.Shadow.Strength))
+	gl.Uniform2i(uniform(progBlend, "uShadowOffset"), int32(ox), int32(oy))
+	gl.Uniform1i(uniform(progBlend, "uWrap"), wrap)
 	gl.DrawArrays(gl.TRIANGLES, 0, 3)
 	if e := gl.GetError(); e != gl.NO_ERROR {
 		return nil, fmt.Errorf("GL error 0x%x", e)
@@ -163,7 +191,7 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 	// read back
 	res = &Result{}
 	gl.PixelStorei(gl.PACK_ALIGNMENT, 1)
-	for i := 0; i < 6; i++ {
+	for i := 0; i < numOut; i++ {
 		img := pbr.NewImage(p.W, p.H)
 		gl.ReadBuffer(gl.COLOR_ATTACHMENT0 + uint32(i))
 		gl.ReadPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, gl.Ptr(img.Pix))

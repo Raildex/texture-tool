@@ -106,6 +106,15 @@ type Transition struct {
 	Invert bool `json:"invert,omitempty"`
 }
 
+// Shadow makes the top set (B) cast a soft shadow onto the bottom set (A).
+// The shadow is written into the ambient occlusion map of the result.
+type Shadow struct {
+	Strength float64 `json:"strength"` // 0 = off, 1 = fully occluded next to B
+	Radius   float64 `json:"radius"`   // softness / reach in output pixels
+	OffsetX  float64 `json:"offsetX"`  // shift in output pixels (+x = right)
+	OffsetY  float64 `json:"offsetY"`  // shift in output pixels (+y = down)
+}
+
 // Output controls what is written and where.
 type Output struct {
 	Dir        string `json:"dir"`
@@ -113,6 +122,7 @@ type Output struct {
 	Format     string `json:"format"`     // png or jpg (height is always 16 bit png when png)
 	SaveMask   bool   `json:"saveMask"`   // also write the transition mask
 	SaveLabels bool   `json:"saveLabels"` // also write a colourised segmentation
+	SaveORMH   bool   `json:"saveORMH"`   // also write a packed AO/roughness/metallic/height map
 }
 
 // Job is a complete blend description. It is what the CLI reads from
@@ -127,6 +137,8 @@ type Job struct {
 	// HeightBlend > 0 lets the height maps decide the exact transition
 	// (higher surface wins). The value is the blend depth in height units.
 	HeightBlend float64 `json:"heightBlend"`
+	// Shadow of the top set onto the bottom set (added to the AO map).
+	Shadow Shadow `json:"shadow"`
 	// Width/Height of the result; 0 = largest input size.
 	Width  int `json:"width"`
 	Height int `json:"height"`
@@ -153,6 +165,7 @@ func DefaultJob() Job {
 		},
 		Transition: Transition{Corners: []Corner{TopLeft}, Coverage: 0.5, Jitter: 0.25, Seed: 1},
 		Radius:     4,
+		Shadow:     Shadow{Strength: 0, Radius: 8, OffsetX: 2, OffsetY: 3},
 		Tileable:   true,
 		Backend:    "gpu",
 		Output:     Output{Dir: "out", Prefix: "blend", Format: "png"},
@@ -202,6 +215,9 @@ func (j *Job) Validate() error {
 	}
 	if j.Radius < 0 || j.Radius > 512 {
 		return fmt.Errorf("radius must be within 0..512")
+	}
+	if j.Shadow.Radius < 0 || j.Shadow.Radius > 512 {
+		return fmt.Errorf("shadow radius must be within 0..512")
 	}
 	if b := strings.ToLower(j.Backend); b != "" && b != "gpu" && b != "cpu" {
 		return fmt.Errorf("backend must be gpu or cpu")

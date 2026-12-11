@@ -1,10 +1,14 @@
 # texture-tool
 
-Blend two PBR texture sets (albedo, roughness, normal, metallic, height) into
-one. Set B "grows" into set A from one or more corners. The transition follows
+Blend two PBR texture sets (albedo, roughness, normal, metallic, height,
+ambient occlusion) into one. Set A is the bottom layer and set B is the top
+layer, which grows into set A from one or more corners. The transition follows
 a segmentation of one of the maps, so whole bricks, stones or tiles switch over
 instead of a plain gradient. A radius softens the segment borders. You can also
-let the height maps decide which surface wins inside the transition.
+let the height maps decide which surface wins inside the transition. Set B can
+also cast a soft shadow onto set A, which is added to the AO map.
+
+Inputs can be PNG, JPEG, TGA (raw or RLE), TIFF, BMP, GIF or WebP.
 
 The blending runs on the GPU (OpenGL 3.3 core shaders). A CPU reference
 backend gives the same result. A Fyne GUI and a CLI both drive the same engine.
@@ -32,13 +36,16 @@ go build -o texture-tool ./cmd/texture-tool
 
 * **Texture sets**: pick a folder per set (maps are detected by file name:
   `albedo/diffuse/basecolor/color`, `roughness/rough`, `normal/nrm/nor`,
-  `metallic/metalness/metal`, `height/displacement/disp/bump`). You can also
-  set or override each map individually. A missing map uses the default
-  value you set below the map list, e.g. metallic = 0.
+  `metallic/metalness/metal`, `height/displacement/disp/bump`,
+  `ao/occlusion/ambientocclusion`, `ormh`). You can also set or override each
+  map individually. A missing map uses the default value you set below the map
+  list, e.g. metallic = 0.
+* **ORMH packed texture**: R = AO, G = roughness, B = metallic, A = height. It
+  fills whichever of those four maps has no separate file.
 * **Segmentation**: the method, which set and map to segment, the channel
   (luminance, RGB, R, G, B, A) and the method's parameters.
 * **Transition**: the corners (any combination), coverage, jitter, seed,
-  radius, height blend, invert and tileable.
+  radius, height blend, shadow (strength, radius, offset), invert and tileable.
 * **Preview segmentation** runs only the segmentation, on the CPU, and shows
   the segments and the soft mask. **Preview blend** renders on the GPU at the
   chosen preview size. **Export** writes the full-size maps.
@@ -53,9 +60,12 @@ go build -o texture-tool ./cmd/texture-tool
     -corners tl,br -coverage 0.45 -jitter 0.2 -radius 6 -height-blend 0.2 \
     -out result/ -mask -labels
 
-# individual maps and defaults for missing ones
-./texture-tool blend -a-albedo a_col.png -a-height a_h.png -a-default-metallic 0 \
-    -b ground/ -b-default-roughness 0.8 -method slic -seg-segments 300 -out result/
+# individual maps, a packed ORMH texture and defaults for missing ones
+./texture-tool blend -a-albedo a_col.tga -a-ormh a_ormh.png -a-default-metallic 0 \
+    -b ground/ -b-default-roughness 0.8 -b-default-ao 1 -method slic -seg-segments 300 -out result/
+
+# set B casts a shadow onto set A (written into the AO map)
+./texture-tool blend -a bricks/ -b moss/ -shadow 0.7 -shadow-radius 10 -shadow-x 3 -shadow-y 5 -out result/
 
 # save the settings as a job, then reuse it and override some flags
 ./texture-tool blend ... -write-job job.json -only-write-job
@@ -67,8 +77,9 @@ go build -o texture-tool ./cmd/texture-tool
 ```
 
 Output: `<prefix>_albedo.png`, `_roughness.png`, `_normal.png`, `_metallic.png`,
-`_height.png` (16-bit). With `-mask` and `-labels` it also writes `_mask.png` and
-`_segments.png`.
+`_height.png` (16-bit) and `_ao.png`. With `-ormh` it also writes a packed
+`_ormh.png` (16-bit, always PNG because height is in alpha). With `-mask` and
+`-labels` it also writes `_mask.png` and `_segments.png`.
 
 **Headless servers:** the GPU backend opens a hidden GLFW window, so it needs a
 display. Run it with `xvfb-run ./texture-tool blend ...`, or use `-backend cpu`.
@@ -100,6 +111,9 @@ segmentation runs at. The labels are then scaled back up.
 4. Optionally, the height maps adjust the mask (`height-blend` is the blend
    depth). Then all maps are mixed. Normals are blended as vectors and
    renormalised.
+5. Shadow: the segment mask of set B is blurred with the shadow radius and
+   shifted by the offset. Where set A is visible, AO is multiplied by
+   `1 - strength × shadow`.
 
 ## Layout
 
