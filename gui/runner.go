@@ -93,11 +93,17 @@ func (u *ui) runBlend(export bool) {
 	u.setBusy(true, msg)
 
 	go func() {
-		defer os.RemoveAll(tmp)
+		keep := false // a successful preview stays on disk for the 3D view
+		defer func() {
+			if !keep {
+				os.RemoveAll(tmp)
+			}
+		}()
 		t0 := time.Now()
 		out, err := runSelf("blend", "-job", jobPath)
 		var imgs map[string]image.Image
 		if err == nil && !export {
+			keep = true
 			imgs = map[string]image.Image{}
 			for _, n := range previewNames {
 				path := filepath.Join(tmp, "preview_"+n+".png")
@@ -119,8 +125,15 @@ func (u *ui) runBlend(export bool) {
 				u.setBusy(false, fmt.Sprintf("Exported to %s (%.1fs)", outDir, time.Since(t0).Seconds()))
 				dialog.ShowInformation("Export finished", strings.TrimSpace(out), u.win)
 			} else {
-				u.tabs.SelectIndex(indexOf(previewNames, "albedo"))
+				if old := u.resultDir; old != "" {
+					os.RemoveAll(old)
+				}
+				u.resultDir = tmp
+				if u.tabs.Selected() != u.tab3D {
+					u.tabs.SelectIndex(indexOf(previewNames, "albedo"))
+				}
 				u.setBusy(false, fmt.Sprintf("Preview ready (%.1fs)", time.Since(t0).Seconds()))
+				u.view3d.resultChanged()
 			}
 		})
 	}()

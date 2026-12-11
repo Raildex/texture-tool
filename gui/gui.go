@@ -6,6 +6,7 @@ package gui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -35,6 +36,10 @@ type ui struct {
 	status   *widget.Label
 	progress *widget.ProgressBarInfinite
 	buttons  []*widget.Button
+
+	resultDir string // folder of the last preview blend (for the 3D view)
+	view3d    *preview3D
+	tab3D     *container.TabItem
 }
 
 var previewNames = []string{"albedo", "normal", "roughness", "metallic", "height", "ao", "mask", "segments"}
@@ -74,6 +79,21 @@ func run(job blend.Job) {
 		bg := canvas.NewRectangle(theme.Color(theme.ColorNameInputBackground))
 		u.tabs.Append(container.NewTabItem(mapLabel(n), container.NewStack(bg, img)))
 	}
+
+	u.view3d = newPreview3D(u)
+	u.tab3D = container.NewTabItem("3D", u.view3d.content())
+	u.tabs.Append(u.tab3D)
+	u.tabs.OnSelected = func(t *container.TabItem) {
+		if t == u.tab3D {
+			u.view3d.activate()
+		}
+	}
+	u.win.SetOnClosed(func() {
+		u.view3d.close()
+		if u.resultDir != "" {
+			os.RemoveAll(u.resultDir)
+		}
+	})
 
 	segBtn := widget.NewButtonWithIcon("Preview segmentation", theme.ViewRefreshIcon(), u.previewSegmentation)
 	blendBtn := widget.NewButtonWithIcon("Preview blend", theme.MediaPlayIcon(), func() { u.runBlend(false) })

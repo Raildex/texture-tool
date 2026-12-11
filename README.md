@@ -51,6 +51,12 @@ go build -o texture-tool ./cmd/texture-tool
   chosen preview size. **Export** writes the full-size maps.
 * **Save job / Load job** store all settings as JSON. The CLI reads the same
   file.
+* **3D tab**: a PBR preview of the blend result (or of set A or set B) on a cube
+  or a plane. Drag to orbit and scroll to zoom. The environment is a built-in
+  preset (sky, studio, sunset, night) or your own equirectangular `.hdr`, PNG
+  or JPEG. You can set the environment's rotation and intensity, exposure, a sun
+  light, tiling, parallax depth from the height map, DirectX normal maps, and
+  the background and its blur. The view refreshes after every "Preview blend".
 
 ## CLI
 
@@ -73,6 +79,7 @@ go build -o texture-tool ./cmd/texture-tool
 
 ./texture-tool segment -job job.json     # only the segmentation preview
 ./texture-tool detect stones/            # show which maps were detected
+./texture-tool render -dir result/ -mesh cube -env studio -o cube.png   # 3D PBR preview image
 ./texture-tool blend -h                  # all flags
 ```
 
@@ -121,12 +128,27 @@ segmentation runs at. The labels are then scaled back up.
    shifted by the offset. Where set A is visible, AO is multiplied by
    `1 - strength × shadow`.
 
+## 3D preview
+
+The preview uses the metallic/roughness PBR model. Direct light comes from a
+sun with a GGX specular term (Cook-Torrance, Smith geometry, Schlick Fresnel).
+Image-based lighting comes from the environment: diffuse uses an irradiance
+map convolved on the CPU, and specular uses the environment's mip chain chosen
+by roughness, with an analytic split-sum BRDF. Albedo is treated as sRGB.
+Normal maps default to OpenGL style (green up). Parallax occlusion mapping uses
+the height map. Output is ACES tone mapped with 4× MSAA.
+
+It renders in a separate process (`texture-tool preview-server`) that the GUI
+talks to over a pipe, so its OpenGL context is independent of Fyne's.
+
 ## Layout
 
 ```
 pbr/        texture sets, map detection, defaults, float image I/O
 segment/    the six segmentation algorithms
 blend/      job description, transition weights, GPU (OpenGL) and CPU renderers
+render3d/   3D PBR preview renderer, environments (.hdr loader, presets), preview server
+internal/glutil/  shared OpenGL helpers
 cli/        command line front end
 gui/        Fyne front end (runs blends through the CLI in a child process)
 cmd/texture-tool/

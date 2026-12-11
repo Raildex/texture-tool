@@ -1,5 +1,5 @@
 //go:build !linux
 
-package blend
+package glutil
 
 func preferPlatform() {}

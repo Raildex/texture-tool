@@ -14,6 +14,7 @@ import (
 
 	"github.com/Raildex/texture-tool/blend"
 	"github.com/Raildex/texture-tool/pbr"
+	"github.com/Raildex/texture-tool/render3d"
 )
 
 // Usage is the top level help text.
@@ -24,6 +25,7 @@ Commands:
   blend [flags]    blend two sets and write the result
   segment [flags]  only run the segmentation and write a preview
   detect DIR       list the maps detected in a directory
+  render [flags]   render a 3D PBR preview (cube or plane) of a texture set
 
 Run "texture-tool blend -h" for all flags. A JSON job (as written by
 -write-job or the GUI) can be loaded with -job; flags override it.
@@ -122,6 +124,56 @@ func Detect(args []string) error {
 		fmt.Printf("%-10s %s\n", m, v)
 	}
 	return nil
+}
+
+// Render draws a 3D PBR preview of a texture set to an image file.
+func Render(args []string) error {
+	fs := flag.NewFlagSet("render", flag.ContinueOnError)
+	spec := pbr.NewSetSpec()
+	v := render3d.DefaultView()
+	fs.StringVar(&spec.Dir, "dir", "", "folder of the texture set (e.g. a blend output folder)")
+	for _, m := range pbr.Maps {
+		fs.StringVar(spec.Path(m), m.String(), "", m.String()+" map")
+	}
+	fs.StringVar(&spec.ORMH, "ormh", "", "packed ORMH map")
+	env := fs.String("env", "sky", "environment: "+strings.Join(render3d.EnvPresets, ", ")+" or an image/.hdr file")
+	out := fs.String("o", "preview.png", "output image")
+	fs.StringVar(&v.Mesh, "mesh", v.Mesh, "cube or plane")
+	fs.IntVar(&v.Width, "w", v.Width, "width")
+	fs.IntVar(&v.Height, "h", v.Height, "height")
+	fs.Float64Var(&v.Yaw, "yaw", v.Yaw, "camera yaw in degrees")
+	fs.Float64Var(&v.Pitch, "pitch", v.Pitch, "camera pitch in degrees")
+	fs.Float64Var(&v.Distance, "distance", v.Distance, "camera distance")
+	fs.Float64Var(&v.EnvRotation, "env-rotation", v.EnvRotation, "environment rotation in degrees")
+	fs.Float64Var(&v.EnvIntensity, "env-intensity", v.EnvIntensity, "environment light intensity")
+	fs.Float64Var(&v.Exposure, "exposure", v.Exposure, "exposure")
+	fs.Float64Var(&v.Sun, "sun", v.Sun, "sun light strength (0 = off)")
+	fs.Float64Var(&v.Tiling, "tiling", v.Tiling, "texture repeats per face")
+	fs.Float64Var(&v.HeightScale, "parallax", v.HeightScale, "parallax depth from the height map (0 = off)")
+	fs.BoolVar(&v.FlipGreen, "directx", v.FlipGreen, "normal maps are DirectX style (green down)")
+	fs.BoolVar(&v.Background, "background", v.Background, "draw the environment as background")
+	fs.Float64Var(&v.BackgroundBlur, "background-blur", v.BackgroundBlur, "background blur 0..1")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	r, err := render3d.NewRenderer()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.LoadSet(spec); err != nil {
+		return err
+	}
+	e, err := render3d.LoadEnv(*env)
+	if err != nil {
+		return err
+	}
+	r.SetEnv(e)
+	img, err := r.Render(v)
+	if err != nil {
+		return err
+	}
+	return pbr.FromImage(img).Save(*out, pbr.SaveOptions{NoAlpha: true})
 }
 
 type options struct {
