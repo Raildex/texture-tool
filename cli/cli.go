@@ -20,7 +20,7 @@ import (
 const Usage = `texture-tool: blend two PBR texture sets along a segmentation
 
 Commands:
-  gui              start the graphical interface (default)
+  gui [job.json]   start the graphical interface (default)
   blend [flags]    blend two sets and write the result
   segment [flags]  only run the segmentation and write a preview
   detect DIR       list the maps detected in a directory

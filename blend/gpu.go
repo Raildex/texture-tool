@@ -7,7 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-gl/gl/v3.3-core/gl"
-	"github.com/go-gl/glfw/v3.3/glfw"
+	"github.com/go-gl/glfw/v3.4/glfw"
 
 	"github.com/Raildex/texture-tool/pbr"
 )
@@ -265,6 +265,7 @@ func program(vs, fs string) (uint32, error) {
 type glContext struct{ win *glfw.Window }
 
 func newContext() (*glContext, error) {
+	preferPlatform()
 	if err := glfw.Init(); err != nil {
 		return nil, fmt.Errorf("glfw init: %w", err)
 	}

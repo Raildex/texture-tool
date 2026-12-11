@@ -1,7 +1,7 @@
 // Command texture-tool blends two PBR texture sets.
 //
 //	texture-tool                 start the GUI
-//	texture-tool gui             start the GUI
+//	texture-tool gui [job.json]  start the GUI, optionally loading a job
 //	texture-tool blend [flags]   blend on the command line
 //	texture-tool segment [flags] write only the segmentation preview
 //	texture-tool detect DIR      show which maps are detected in a directory
@@ -28,7 +28,11 @@ func main() {
 	var err error
 	switch cmd {
 	case "gui":
-		gui.Run()
+		if len(args) > 0 {
+			err = gui.RunWithJob(args[0])
+		} else {
+			gui.Run()
+		}
 	case "blend":
 		err = cli.Blend(args)
 	case "segment":

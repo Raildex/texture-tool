@@ -1,0 +1,117 @@
+# texture-tool
+
+Blend two PBR texture sets (albedo, roughness, normal, metallic, height) into
+one. Set B "grows" into set A from one or more corners. The transition follows
+a segmentation of one of the maps, so whole bricks, stones or tiles switch over
+instead of a plain gradient. A radius softens the segment borders. You can also
+let the height maps decide which surface wins inside the transition.
+
+The blending runs on the GPU (OpenGL 3.3 core shaders). A CPU reference
+backend gives the same result. A Fyne GUI and a CLI both drive the same engine.
+
+## Build
+
+Requires Go 1.26+ and a C compiler (cgo is used for OpenGL/GLFW).
+
+| OS | Extra packages |
+|----|----------------|
+| Debian/Ubuntu | `sudo apt install gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev` |
+| Fedora | `sudo dnf install gcc libXcursor-devel libXrandr-devel mesa-libGL-devel libXi-devel libXinerama-devel libXxf86vm-devel wayland-devel libxkbcommon-devel` |
+| macOS | Xcode command line tools |
+| Windows | a MinGW-w64 gcc (e.g. MSYS2 or TDM-GCC) on `PATH` |
+
+```sh
+go build -o texture-tool ./cmd/texture-tool
+```
+
+## GUI
+
+```sh
+./texture-tool              # or: ./texture-tool gui [job.json]
+```
+
+* **Texture sets**: pick a folder per set (maps are detected by file name:
+  `albedo/diffuse/basecolor/color`, `roughness/rough`, `normal/nrm/nor`,
+  `metallic/metalness/metal`, `height/displacement/disp/bump`). You can also
+  set or override each map individually. A missing map uses the default
+  value you set below the map list, e.g. metallic = 0.
+* **Segmentation**: the method, which set and map to segment, the channel
+  (luminance, RGB, R, G, B, A) and the method's parameters.
+* **Transition**: the corners (any combination), coverage, jitter, seed,
+  radius, height blend, invert and tileable.
+* **Preview segmentation** runs only the segmentation, on the CPU, and shows
+  the segments and the soft mask. **Preview blend** renders on the GPU at the
+  chosen preview size. **Export** writes the full-size maps.
+* **Save job / Load job** store all settings as JSON. The CLI reads the same
+  file.
+
+## CLI
+
+```sh
+# blend, auto-detecting maps in two folders
+./texture-tool blend -a stones/ -b moss/ -method brick -map height \
+    -corners tl,br -coverage 0.45 -jitter 0.2 -radius 6 -height-blend 0.2 \
+    -out result/ -mask -labels
+
+# individual maps and defaults for missing ones
+./texture-tool blend -a-albedo a_col.png -a-height a_h.png -a-default-metallic 0 \
+    -b ground/ -b-default-roughness 0.8 -method slic -seg-segments 300 -out result/
+
+# save the settings as a job, then reuse it and override some flags
+./texture-tool blend ... -write-job job.json -only-write-job
+./texture-tool blend -job job.json -corners bl -seed 7
+
+./texture-tool segment -job job.json     # only the segmentation preview
+./texture-tool detect stones/            # show which maps were detected
+./texture-tool blend -h                  # all flags
+```
+
+Output: `<prefix>_albedo.png`, `_roughness.png`, `_normal.png`, `_metallic.png`,
+`_height.png` (16-bit). With `-mask` and `-labels` it also writes `_mask.png` and
+`_segments.png`.
+
+**Headless servers:** the GPU backend opens a hidden GLFW window, so it needs a
+display. Run it with `xvfb-run ./texture-tool blend ...`, or use `-backend cpu`.
+
+## Segmentation methods
+
+| Method | Key parameters |
+|--------|----------------|
+| `felzenszwalb` – Felzenszwalb-Huttenlocher graph segmentation | `-seg-scale`, `-seg-sigma`, `-seg-min-size` |
+| `slic` – Simple Linear Iterative Clustering | `-seg-segments`, `-seg-compactness`, `-seg-iterations` |
+| `quickshift` – Quick shift mode seeking | `-seg-kernel`, `-seg-max-dist`, `-seg-ratio` |
+| `watershed` – marker-based watershed on the gradient | `-seg-segments` (markers), `-seg-compactness` |
+| `brick` – fits a staggered brick pattern to the joints | `-seg-rows`, `-seg-cols` (0 = auto), `-seg-min/max-rows/cols` |
+| `grid` – fits a regular grid to the joints | same as brick |
+
+Brick and grid fit look for rows and columns whose joints (mortar lines, tile
+gaps) line up with edges in the image. Brick fit gives every row its own
+horizontal offset. `-seg-work-size` (default 512) sets the resolution the
+segmentation runs at. The labels are then scaled back up.
+
+## How the transition works
+
+1. The chosen map is segmented.
+2. Each segment's centroid is measured against the nearest selected corner,
+   as a fraction of the image diagonal. The segment belongs to set B when that
+   distance, plus `jitter × random(seed)`, is below `coverage`.
+3. On the GPU, the per-segment weights become a mask. A separable Gaussian with
+   the given radius softens it.
+4. Optionally, the height maps adjust the mask (`height-blend` is the blend
+   depth). Then all maps are mixed. Normals are blended as vectors and
+   renormalised.
+
+## Layout
+
+```
+pbr/        texture sets, map detection, defaults, float image I/O
+segment/    the six segmentation algorithms
+blend/      job description, transition weights, GPU (OpenGL) and CPU renderers
+cli/        command line front end
+gui/        Fyne front end (runs blends through the CLI in a child process)
+cmd/texture-tool/
+```
+
+The `blend` package does not depend on the GUI. Other Go programs can call
+`blend.Prepare` + `blend.RenderGPU`/`RenderCPU` + `blend.Save` directly. The
+GPU renderer must run on the main OS thread.
