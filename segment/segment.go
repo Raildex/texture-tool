@@ -490,3 +490,9 @@ func connectedComponents(l *Labels, wrap bool) {
 	l.L = out
 	l.N = int(n)
 }
+
+// SplitAtBorders splits segments that wrap around the image border into
+// separate segments, so each one is connected without wrapping.
+func (l *Labels) SplitAtBorders() {
+	connectedComponents(l, false)
+}

@@ -50,3 +50,39 @@ func TestMaskBlurKeepsRange(t *testing.T) {
 		}
 	}
 }
+
+func TestGradientAdjacentCornersCoverEdge(t *testing.T) {
+	g := NewGradient([]Corner{TopLeft, TopRight}, 100, 100)
+	if v := g.At(50, 0); v < 0.999 {
+		t.Errorf("middle of the top edge: got %v want 1", v)
+	}
+	if v := g.At(50, 100); v > 0.001 {
+		t.Errorf("bottom edge: got %v want 0", v)
+	}
+	if v := g.At(10, 50); v < 0.49 || v > 0.51 {
+		t.Errorf("half way down: got %v want 0.5", v)
+	}
+	// diagonal corners do not form an edge
+	d := NewGradient([]Corner{TopLeft, BottomRight}, 100, 100)
+	if v := d.At(50, 0); v > 0.6 {
+		t.Errorf("top middle with diagonal corners: got %v", v)
+	}
+}
+
+func TestGradientStart(t *testing.T) {
+	tr := Transition{GradientStart: 0.9}
+	if v := tr.Remap(0.85); v != 0 {
+		t.Errorf("below start: %v", v)
+	}
+	if v := tr.Remap(0.95); v < 0.49 || v > 0.51 {
+		t.Errorf("middle of the remapped range: %v", v)
+	}
+	// with start 0.75 only the top quarter can be B, even with full coverage and jitter
+	l := gridLabels()
+	v := SegmentValues(l, Transition{Corners: []Corner{TopLeft, TopRight}, Coverage: 1, Jitter: 1, GradientStart: 0.75}, false)
+	for i := 4; i < 16; i++ {
+		if v[i] != 0 {
+			t.Errorf("segment %d (below the top row) should stay bottom", i)
+		}
+	}
+}

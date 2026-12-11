@@ -44,7 +44,7 @@ go build -o texture-tool ./cmd/texture-tool
   fills whichever of those four maps has no separate file.
 * **Segmentation**: the method, which set and map to segment, the channel
   (luminance, RGB, R, G, B, A) and the method's parameters.
-* **Transition**: the corners (any combination), coverage, jitter, seed,
+* **Transition**: the corners (any combination), coverage, gradient start, jitter, seed,
   radius, height blend, shadow (strength, radius, offset), invert and tileable.
 * **Preview segmentation** runs only the segmentation, on the CPU, and shows
   the segments and the soft mask. **Preview blend** renders on the GPU at the
@@ -103,15 +103,21 @@ segmentation runs at. The labels are then scaled back up.
 ## How the transition works
 
 1. The chosen map is segmented.
-2. Each segment's centroid is measured against the nearest selected corner,
-   as a fraction of the image diagonal. The segment belongs to set B when that
-   distance, plus `jitter × random(seed)`, is below `coverage`.
-3. On the GPU, the per-segment weights become a mask. A separable Gaussian with
+2. A gradient runs from 100% on the selected corners to 0% at the point
+   farthest from them. When two adjacent corners are selected, their whole
+   edge counts as 100%, so top-left + top-right covers the entire top.
+   `gradient-start` remaps the gradient so the transition only happens
+   between that value and 100%. Below it everything stays set A.
+3. Each segment takes the remapped gradient value at its centroid. It belongs
+   to set B when that value, plus `jitter × random(seed)`, is above
+   `1 - coverage`. Segments touching a selected corner or edge are always
+   set B. Segments that wrap around a tileable border are split first.
+4. On the GPU, the per-segment weights become a mask. A separable Gaussian with
    the given radius softens it.
-4. Optionally, the height maps adjust the mask (`height-blend` is the blend
+5. Optionally, the height maps adjust the mask (`height-blend` is the blend
    depth). Then all maps are mixed. Normals are blended as vectors and
    renormalised.
-5. Shadow: the segment mask of set B is blurred with the shadow radius and
+6. Shadow: the segment mask of set B is blurred with the shadow radius and
    shifted by the offset. Where set A is visible, AO is multiplied by
    `1 - strength × shadow`.
 

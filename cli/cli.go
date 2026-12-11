@@ -213,7 +213,8 @@ func parse(name string, args []string) (blend.Job, *flag.FlagSet, options, error
 
 	t := &j.Transition
 	fs.Var((*cornersValue)(&t.Corners), "corners", "corners where set B starts, comma separated: tl,tr,bl,br")
-	fs.Float64Var(&t.Coverage, "coverage", t.Coverage, "reach of set B from the corners (fraction of the diagonal)")
+	fs.Float64Var(&t.Coverage, "coverage", t.Coverage, "share of the gradient taken by set B, from the corners outwards (0..1)")
+	fs.Float64Var(&t.GradientStart, "gradient-start", t.GradientStart, "remap the gradient so the transition only happens between this value and 100% (0..0.99)")
 	fs.Float64Var(&t.Jitter, "jitter", t.Jitter, "random variation of the per-segment threshold")
 	fs.Int64Var(&t.Seed, "seed", t.Seed, "random seed")
 	fs.BoolVar(&t.Invert, "invert", t.Invert, "swap the roles of A and B in the transition")

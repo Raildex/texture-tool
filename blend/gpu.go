@@ -108,10 +108,9 @@ func RenderGPU(p *Prepared, j *Job) (res *Result, err error) {
 	gl.Uniform1i(uniform(progMask, "uLutW"), lutW)
 	gl.DrawArrays(gl.TRIANGLES, 0, 3)
 
+	// the transition mask never wraps: a transition from the corners is not
+	// tileable, and wrapping would bleed the opposite border into the edges
 	wrap := int32(0)
-	if j.Tileable {
-		wrap = 1
-	}
 	// separable gaussian blur src -> dst (via tmpTex); radius 0 returns src
 	blur := func(src uint32, radius float64) (uint32, error) {
 		r := int32(math.Ceil(radius))

@@ -36,6 +36,8 @@ func SegmentMask(p *Prepared) []float32 {
 }
 
 // MaskCPU builds the soft transition mask (before height blending).
+// The renderers call it without wrap: a transition from the corners is not
+// tileable, and wrapping would bleed the opposite border into the edges.
 func MaskCPU(p *Prepared, radius float64, wrap bool) []float32 {
 	return blurCPU(SegmentMask(p), p.W, p.H, radius, wrap)
 }
@@ -106,8 +108,8 @@ func heightWeight(m, hA, hB, depth float32) float32 {
 // RenderCPU is the reference implementation of the GPU shaders.
 func RenderCPU(p *Prepared, j *Job) *Result {
 	w, h := p.W, p.H
-	mask := MaskCPU(p, p.Radius, j.Tileable)
-	shadow := ShadowCPU(p, j.Tileable)
+	mask := MaskCPU(p, p.Radius, false)
+	shadow := ShadowCPU(p, false)
 	ox, oy := shadowOffset(p.Shadow)
 	strength := float32(p.Shadow.Strength)
 	var a, b [pbr.NumMaps]*pbr.Image
@@ -133,7 +135,7 @@ func RenderCPU(p *Prepared, j *Job) *Result {
 			v := lerp(a[m].Pix[o], b[m].Pix[o])
 			if m == pbr.AO && shadow != nil {
 				x, y := i%w, i/w
-				s := shadow[wrapOrClamp(y-oy, h, j.Tileable)*w+wrapOrClamp(x-ox, w, j.Tileable)]
+				s := shadow[wrapOrClamp(y-oy, h, false)*w+wrapOrClamp(x-ox, w, false)]
 				v *= 1 - strength*s*(1-t)
 			}
 			set(res.Maps[m], v, v, v, 1)

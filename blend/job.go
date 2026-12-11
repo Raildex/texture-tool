@@ -96,9 +96,12 @@ type Transition struct {
 	// Corners from which set B grows (one or more). A segment uses the
 	// distance to the nearest selected corner.
 	Corners []Corner `json:"corners"`
-	// Coverage is how far set B reaches from a corner, as a fraction of
-	// the image diagonal (0 = nothing, 1 = everything).
+	// Coverage is how much of the (remapped) gradient set B takes, from the
+	// corners outwards (0 = nothing, 0.5 = half, 1 = everything).
 	Coverage float64 `json:"coverage"`
+	// GradientStart remaps the gradient: the transition between bottom (0%)
+	// and top (100%) only happens between GradientStart and 100%.
+	GradientStart float64 `json:"gradientStart"`
 	// Jitter randomises the per-segment threshold so the border is ragged.
 	Jitter float64 `json:"jitter"`
 	Seed   int64   `json:"seed"`
@@ -224,6 +227,9 @@ func (j *Job) Validate() error {
 	}
 	if math.IsNaN(j.Transition.Coverage) {
 		return fmt.Errorf("invalid coverage")
+	}
+	if g := j.Transition.GradientStart; g < 0 || g >= 1 || math.IsNaN(g) {
+		return fmt.Errorf("gradient start must be within 0..1 (exclusive)")
 	}
 	return nil
 }

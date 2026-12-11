@@ -112,7 +112,14 @@ func Segment(j *Job, a, b *pbr.Set, w, h int) (*segment.Labels, error) {
 	if s := j.Scale; s > 0 && s < 1 && p.WorkSize > 0 {
 		p.WorkSize = max(16, int(float64(p.WorkSize)*s))
 	}
-	return segment.Run(j.Segmentation.Method, &segment.Field{W: w, H: h, Dims: dims, F: feat}, p)
+	l, err := segment.Run(j.Segmentation.Method, &segment.Field{W: w, H: h, Dims: dims, F: feat}, p)
+	if err != nil {
+		return nil, err
+	}
+	// The corner transition is not tileable: a segment wrapping around the
+	// border must not pull the opposite side along.
+	l.SplitAtBorders()
+	return l, nil
 }
 
 // Prepare loads, segments and computes the per-segment weights.
@@ -152,30 +159,135 @@ func scaleOr1(s float64) float64 {
 }
 
 // SegmentValues assigns every segment a weight (1 = set B, 0 = set A).
-// A segment belongs to B when its centroid's distance to the nearest
-// selected corner, normalised by the image diagonal and randomly jittered,
-// is below Coverage.
+//
+// Every centroid gets a gradient value g: 100% on the selected corners (and
+// on the whole edge between two adjacent selected corners), falling to 0% at
+// the point farthest from them. GradientStart remaps g so that the
+// transition only happens in [start, 100%]: below it segments stay A. Inside,
+// a segment belongs to B when the remapped value, randomly jittered, is above
+// 1 - Coverage.
 func SegmentValues(l *segment.Labels, t Transition, wrap bool) []float32 {
-	diag := math.Hypot(float64(l.W), float64(l.H))
+	g := NewGradient(t.Corners, l.W, l.H)
 	vals := make([]float32, l.N)
 	for i, c := range l.Centroids(wrap) {
-		d := math.Inf(1)
-		for _, corner := range t.Corners {
-			cx, cy := corner.Position()
-			d = math.Min(d, math.Hypot(c[0]-cx*float64(l.W), c[1]-cy*float64(l.H))/diag)
-		}
-		if len(t.Corners) == 0 {
-			d = 1
-		}
-		d += t.Jitter * (hash01(t.Seed, i) - 0.5)
-		if d < t.Coverage {
+		v := t.Remap(g.At(c[0], c[1]))
+		switch {
+		case v <= 0: // below the gradient start: always bottom
+		case v >= 1: // on a selected corner/edge: always top
 			vals[i] = 1
+		default:
+			if v+t.Jitter*(hash01(t.Seed, i)-0.5) > 1-t.Coverage {
+				vals[i] = 1
+			}
 		}
-		if t.Invert {
+	}
+	// segments touching a selected corner, or the edge between two adjacent
+	// selected corners, are always fully top
+	for _, i := range g.touching(l) {
+		vals[i] = 1
+	}
+	if t.Invert {
+		for i := range vals {
 			vals[i] = 1 - vals[i]
 		}
 	}
 	return vals
+}
+
+// touching lists the segments on the selected corner pixels and edges.
+func (g *Gradient) touching(l *segment.Labels) []int32 {
+	var out []int32
+	at := func(x, y int) { out = append(out, l.L[y*l.W+x]) }
+	for _, c := range g.corners {
+		x, y := c.Position()
+		at(int(x)*(l.W-1), int(y)*(l.H-1))
+	}
+	for _, e := range g.edgeCorners {
+		x0, y0 := e[0].Position()
+		x1, y1 := e[1].Position()
+		if y0 == y1 { // horizontal edge
+			for x := 0; x < l.W; x++ {
+				at(x, int(y0)*(l.H-1))
+			}
+		} else if x0 == x1 {
+			for y := 0; y < l.H; y++ {
+				at(int(x0)*(l.W-1), y)
+			}
+		}
+	}
+	return out
+}
+
+// Remap applies GradientStart: values below it become 0, the rest is
+// stretched linearly to 0..1.
+func (t Transition) Remap(g float64) float64 {
+	s := math.Min(math.Max(t.GradientStart, 0), 0.999)
+	return math.Max(0, (g-s)/(1-s))
+}
+
+// Gradient is the 0..1 field from the selected corners (1) to the farthest
+// point of the image (0). Two adjacent selected corners act as a full edge.
+type Gradient struct {
+	corners     []Corner
+	edgeCorners [][2]Corner
+	points      [][2]float64
+	edges       [][2][2]float64
+	max         float64
+}
+
+// NewGradient builds the gradient for a w×h image.
+func NewGradient(corners []Corner, w, h int) *Gradient {
+	g := &Gradient{corners: corners}
+	sel := map[Corner]bool{}
+	pos := func(c Corner) [2]float64 {
+		x, y := c.Position()
+		return [2]float64{x * float64(w), y * float64(h)}
+	}
+	for _, c := range corners {
+		sel[c] = true
+		g.points = append(g.points, pos(c))
+	}
+	for _, e := range [][2]Corner{{TopLeft, TopRight}, {TopRight, BottomRight}, {BottomRight, BottomLeft}, {BottomLeft, TopLeft}} {
+		if sel[e[0]] && sel[e[1]] {
+			g.edges = append(g.edges, [2][2]float64{pos(e[0]), pos(e[1])})
+			g.edgeCorners = append(g.edgeCorners, e)
+		}
+	}
+	// the farthest point lies on the border or at the centre; sample densely
+	const n = 64
+	for i := 0; i <= n; i++ {
+		f := float64(i) / n
+		for _, p := range [][2]float64{{f * float64(w), 0}, {f * float64(w), float64(h)}, {0, f * float64(h)}, {float64(w), f * float64(h)}, {float64(w) / 2, float64(h) / 2}} {
+			g.max = math.Max(g.max, g.dist(p[0], p[1]))
+		}
+	}
+	if g.max <= 0 {
+		g.max = 1
+	}
+	return g
+}
+
+func (g *Gradient) dist(x, y float64) float64 {
+	d := math.Inf(1)
+	for _, p := range g.points {
+		d = math.Min(d, math.Hypot(x-p[0], y-p[1]))
+	}
+	for _, e := range g.edges {
+		ax, ay, bx, by := e[0][0], e[0][1], e[1][0], e[1][1]
+		dx, dy := bx-ax, by-ay
+		t := ((x-ax)*dx + (y-ay)*dy) / (dx*dx + dy*dy)
+		t = math.Min(math.Max(t, 0), 1)
+		d = math.Min(d, math.Hypot(x-(ax+t*dx), y-(ay+t*dy)))
+	}
+	return d
+}
+
+// At returns the gradient value (1 = on a selected corner/edge, 0 = farthest).
+func (g *Gradient) At(x, y float64) float64 {
+	if len(g.points) == 0 {
+		return 0
+	}
+	return math.Max(0, 1-g.dist(x, y)/g.max)
 }
 
 // hash01 returns a deterministic pseudo random number in [0,1).

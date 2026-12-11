@@ -293,7 +293,8 @@ func (u *ui) transitionPanel() fyne.CanvasObject {
 	})
 	form := widget.NewForm(
 		widget.NewFormItem("Corners", corners),
-		widget.NewFormItem("Coverage", floatSlider(&t.Coverage, 0, 1.5, 0.01)),
+		widget.NewFormItem("Coverage", floatSlider(&t.Coverage, 0, 1, 0.01)),
+		widget.NewFormItem("Gradient start", floatSlider(&t.GradientStart, 0, 0.99, 0.01)),
 		widget.NewFormItem("Jitter", floatSlider(&t.Jitter, 0, 1, 0.01)),
 		widget.NewFormItem("Seed", container.NewBorder(nil, nil, nil, reseed, seed)),
 		widget.NewFormItem("Radius (px)", floatSlider(&u.job.Radius, 0, 64, 0.5)),
@@ -305,12 +306,14 @@ func (u *ui) transitionPanel() fyne.CanvasObject {
 		widget.NewFormItem("", widget.NewCheck("Invert (A grows from the corners)", func(b bool) { t.Invert = b })),
 		widget.NewFormItem("", widget.NewCheck("Tileable (wrap borders)", func(b bool) { u.job.Tileable = b })),
 	)
-	form.Items[1].HintText = "reach of set B as a fraction of the diagonal"
-	form.Items[5].HintText = "0 = off; higher surfaces win inside the transition"
-	form.Items[6].HintText = "set B casts a shadow onto set A, written into the AO map (0 = off)"
-	form.Items[8].HintText = "x (+ right), y (+ down) in pixels"
-	form.Items[9].Widget.(*widget.Check).SetChecked(t.Invert)
-	form.Items[10].Widget.(*widget.Check).SetChecked(u.job.Tileable)
+	form.Items[0].HintText = "two adjacent corners cover their whole edge"
+	form.Items[1].HintText = "share of the gradient taken by set B, from the corners outwards"
+	form.Items[2].HintText = "the transition only happens between this value and 100%"
+	form.Items[6].HintText = "0 = off; higher surfaces win inside the transition"
+	form.Items[7].HintText = "set B casts a shadow onto set A, written into the AO map (0 = off)"
+	form.Items[9].HintText = "x (+ right), y (+ down) in pixels"
+	form.Items[10].Widget.(*widget.Check).SetChecked(t.Invert)
+	form.Items[11].Widget.(*widget.Check).SetChecked(u.job.Tileable)
 	return form
 }
 

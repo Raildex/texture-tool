@@ -29,7 +29,7 @@ func (u *ui) previewSegmentation() {
 		var seg, mask image.Image
 		if err == nil {
 			seg = blend.LabelsImage(p.Labels).ToImage(pbr.SaveOptions{NoAlpha: true})
-			m := blend.MaskCPU(p, p.Radius, j.Tileable)
+			m := blend.MaskCPU(p, p.Radius, false)
 			img := pbr.NewImage(p.W, p.H)
 			for i, v := range m {
 				img.Pix[i*4], img.Pix[i*4+1], img.Pix[i*4+2], img.Pix[i*4+3] = v, v, v, 1
